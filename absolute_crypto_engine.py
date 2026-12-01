@@ -3,154 +3,123 @@ import yfinance as yf
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import warnings
 warnings.filterwarnings('ignore')
 
-st.set_page_config(page_title="Absolute Maximum Crypto Engine", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Absolute Maximum Crypto Engine", layout="wide")
+st.title("🚀 Absolute Maximum Crypto Engine")
+st.caption("Residual ratings • Rankings • Charts • BTC-relative")
 
-st.title("🚀 Absolute Maximum Crypto Ratings Engine")
-st.markdown("""
-**Absolute Maximum residual-powered cryptocurrency analysis**  
-Multi-layer residual matrix • Physics-adjusted ratings • Monte Carlo scenarios • Pattern detection
-""")
-
-# Sidebar
-st.sidebar.header("Engine Controls")
-default_tickers = "BTC-USD,ETH-USD,SOL-USD,BNB-USD,XRP-USD,ADA-USD,AVAX-USD,DOGE-USD,DOT-USD,LINK-USD"
-tickers_input = st.sidebar.text_area("Tickers (comma-separated)", default_tickers, height=100)
-lookback = st.sidebar.selectbox("Lookback Period", ["1mo", "3mo", "6mo", "1y", "2y"], index=3)
-mc_samples = st.sidebar.slider("Monte Carlo Samples", 5000, 50000, 20000, step=5000)
-
+default = "BTC-USD,ETH-USD,SOL-USD,BNB-USD,XRP-USD,ADA-USD,AVAX-USD,DOGE-USD,DOT-USD,LINK-USD"
+tickers_input = st.sidebar.text_area("Tickers", default, height=100)
+lookback = st.sidebar.selectbox("Period", ["1mo", "3mo", "6mo", "1y"], index=2)
 tickers = [t.strip().upper() for t in tickers_input.split(",") if t.strip()]
 
-@st.cache_data(ttl=3600)
-def fetch_data(tickers, period):
+@st.cache_data(ttl=1800)
+def load(tickers, period):
     data = {}
     for t in tickers:
         try:
-            df = yf.download(t, period=period, interval="1d", progress=False, auto_adjust=True)
-            if not df.empty:
+            df = yf.download(t, period=period, progress=False, auto_adjust=True)
+            if df is not None and not df.empty and len(df) > 20:
                 data[t] = df
         except:
-            pass
+            continue
     return data
 
-with st.spinner("Fetching data..."):
-    raw_data = fetch_data(tickers, lookback)
+with st.spinner("Loading Absolute Maximum ratings..."):
+    raw = load(tickers, lookback)
 
-if not raw_data:
-    st.error("No data retrieved. Check tickers.")
+if not raw:
+    st.error("No data. Check tickers.")
     st.stop()
 
-def compute_indicators(df):
-    close = df['Close'].squeeze()
-    volume = df['Volume'].squeeze()
-    returns = close.pct_change().dropna()
-    sma20 = close.rolling(20).mean()
-    sma50 = close.rolling(50).mean()
+def rate(ticker, df, btc_returns=None):
+    close = df["Close"].squeeze()
+    price = float(close.iloc[-1])
+    ret30 = (price / float(close.iloc[-30]) - 1) * 100 if len(close) > 30 else 0.0
+    sma20 = float(close.rolling(20).mean().iloc[-1]) if len(close) > 20 else price
+    sma50 = float(close.rolling(50).mean().iloc[-1]) if len(close) > 50 else price
+
     delta = close.diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
-    rs = gain / loss
-    rsi = 100 - (100 / (1 + rs))
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-    macd = ema12 - ema26
-    signal = macd.ewm(span=9, adjust=False).mean()
-    hist = macd - signal
-    return {'close': close, 'returns': returns, 'sma20': sma20, 'sma50': sma50, 'rsi': rsi, 'macd': macd, 'signal': signal, 'hist': hist}
+    rsi = 100 - (100 / (1 + gain / (loss + 1e-9)))
+    rsi_val = float(rsi.iloc[-1]) if pd.notna(rsi.iloc[-1]) else 50.0
 
-def absolute_maximum_residuals(ticker, df, btc_returns=None):
-    ind = compute_indicators(df)
-    close = ind['close']
-    returns = ind['returns']
-    price = close.iloc[-1]
-    rsi_val = ind['rsi'].iloc[-1] if pd.notna(ind['rsi'].iloc[-1]) else 50
-    macd_hist = ind['hist'].iloc[-1] if pd.notna(ind['hist'].iloc[-1]) else 0
-    sma20 = ind['sma20'].iloc[-1] if pd.notna(ind['sma20'].iloc[-1]) else price
-    sma50 = ind['sma50'].iloc[-1] if pd.notna(ind['sma50'].iloc[-1]) else price
+    tech = 50.0
+    if price > sma20: tech += 10
+    if price > sma50: tech += 8
+    if rsi_val < 35: tech += 8
+    tech = max(0, min(100, tech))
 
-    tech_score = 50
-    if price > sma20: tech_score += 10
-    if price > sma50: tech_score += 8
-    if sma20 > sma50: tech_score += 7
-    if rsi_val < 35: tech_score += 8
-    if macd_hist > 0: tech_score += 6
-    tech_score = max(0, min(100, tech_score))
+    mom = 50.0 + max(-25, min(25, ret30 * 0.8))
+    mom = max(0, min(100, mom))
 
-    ret_30d = (price / close.iloc[-30] - 1) * 100 if len(close) > 30 else 0
-    mom_score = 50 + max(-25, min(25, ret_30d * 0.8))
-    mom_score = max(0, min(100, mom_score))
+    vol = close.pct_change().std() * np.sqrt(365) * 100
+    physics = 50.0 + (10 if vol < 70 else 0)
+    physics = max(0, min(100, physics))
 
-    ann_vol = returns.std() * np.sqrt(365) * 100
-    physics_score = 50 + (10 if ann_vol < 60 else 0)
-    physics_score = max(0, min(100, physics_score))
+    outlier = 50.0
+    if ret30 < -15: outlier += 12
+    outlier = max(0, min(100, outlier))
 
-    outlier_score = 50
-    outlier_score = max(0, min(100, outlier_score))
-
-    rel_score = 50
-    if btc_returns is not None and len(returns) > 30:
-        common = returns.index.intersection(btc_returns.index)
+    rel = 50.0
+    if btc_returns is not None and len(close) > 30:
+        ret = close.pct_change().dropna()
+        common = ret.index.intersection(btc_returns.index)
         if len(common) > 20:
-            rel_ret = (returns.loc[common].iloc[-30:].sum() - btc_returns.loc[common].iloc[-30:].sum()) * 100
-            rel_score = 50 + max(-25, min(25, rel_ret * 1.2))
-    rel_score = max(0, min(100, rel_score))
+            rel_ret = (ret.loc[common].iloc[-30:].sum() - btc_returns.loc[common].iloc[-30:].sum()) * 100
+            rel = 50.0 + max(-20, min(20, rel_ret))
+    rel = max(0, min(100, rel))
 
-    absolute = tech_score * 0.3 + mom_score * 0.25 + physics_score * 0.2 + outlier_score * 0.15 + rel_score * 0.1
+    absolute = tech * 0.30 + mom * 0.25 + physics * 0.20 + outlier * 0.15 + rel * 0.10
     absolute = max(0, min(100, absolute))
-    confidence = 100 - np.std([tech_score, mom_score, physics_score, outlier_score, rel_score]) * 1.2
-    confidence = max(40, min(96, confidence))
+    conf = max(45, min(95, 100 - np.std([tech, mom, physics, outlier, rel]) * 1.1))
 
     return {
-        'ticker': ticker,
-        'price': round(price, 2),
-        'absolute': round(absolute, 1),
-        'confidence': round(confidence, 1),
-        'tech': round(tech_score, 1),
-        'mom': round(mom_score, 1),
-        'physics': round(physics_score, 1),
-        'outlier': round(outlier_score, 1),
-        'rel': round(rel_score, 1),
-        'rsi': round(rsi_val, 1),
-        'ret_30d': round(ret_30d, 2),
-        'ann_vol': round(ann_vol, 1)
+        "Ticker": ticker,
+        "Price": round(price, 2),
+        "Absolute": round(absolute, 1),
+        "Confidence": round(conf, 1),
+        "Tech": round(tech, 1),
+        "Mom": round(mom, 1),
+        "Physics": round(physics, 1),
+        "Outlier": round(outlier, 1),
+        "Rel": round(rel, 1),
+        "30D%": round(ret30, 2),
+        "RSI": round(rsi_val, 1)
     }
 
-btc_df = raw_data.get('BTC-USD')
-btc_returns = compute_indicators(btc_df)['returns'] if btc_df is not None else None
+btc_df = raw.get("BTC-USD")
+btc_returns = btc_df["Close"].squeeze().pct_change().dropna() if btc_df is not None else None
 
-results = []
-for t, df in raw_data.items():
-    results.append(absolute_maximum_residuals(t, df, btc_returns))
+rows = [rate(t, df, btc_returns) for t, df in raw.items()]
+df_rank = pd.DataFrame(rows).sort_values("Absolute", ascending=False).reset_index(drop=True)
+df_rank.index += 1
 
-df_rank = pd.DataFrame(results).sort_values('absolute', ascending=False).reset_index(drop=True)
-df_rank['rank'] = df_rank.index + 1
-
-st.header("Absolute Maximum Residual Rankings")
-st.dataframe(df_rank[['rank', 'ticker', 'price', 'absolute', 'confidence', 'tech', 'mom', 'physics', 'outlier', 'rel', 'rsi', 'ret_30d', 'ann_vol']], use_container_width=True, hide_index=True)
+st.subheader("Absolute Maximum Rankings")
+st.dataframe(df_rank, use_container_width=True)
 
 if not df_rank.empty:
     top = df_rank.iloc[0]
-    st.success(f"**Highest Absolute Maximum Rating:** {top['ticker']} — {top['absolute']} (Confidence {top['confidence']}%)")
+    st.success(f"Highest: {top['Ticker']} — {top['Absolute']} (Confidence {top['Confidence']}%)")
 
-st.header("Detailed Analysis")
-selected = st.selectbox("Select asset", df_rank['ticker'].tolist())
-sel_df = raw_data[selected]
-ind = compute_indicators(sel_df)
-sel_res = next(r for r in results if r['ticker'] == selected)
-
-col1, col2, col3 = st.columns(3)
-col1.metric("Absolute Rating", sel_res['absolute'])
-col2.metric("Price", f"${sel_res['price']:,.2f}")
-col3.metric("30D Return", f"{sel_res['ret_30d']}%")
-
+st.subheader("Chart")
+choice = st.selectbox("Select", df_rank["Ticker"].tolist())
+df = raw[choice]
 fig = go.Figure()
-fig.add_trace(go.Scatter(x=ind['close'].index, y=ind['close'], name="Price", line=dict(color="#00d4ff")))
-fig.add_trace(go.Scatter(x=ind['sma20'].index, y=ind['sma20'], name="SMA20", line=dict(color="orange", dash="dot")))
-fig.add_trace(go.Scatter(x=ind['sma50'].index, y=ind['sma50'], name="SMA50", line=dict(color="yellow")))
-fig.update_layout(title=f"{selected} Price", template="plotly_dark", height=500)
+fig.add_trace(go.Scatter(
+    x=df.index, y=df["Close"].squeeze(),
+    mode="lines", name="Price",
+    line=dict(color="#00d4ff", width=2)
+))
+fig.update_layout(
+    title=choice,
+    template="plotly_dark",
+    height=420,
+    margin=dict(l=10, r=10, t=40, b=10)
+)
 st.plotly_chart(fig, use_container_width=True)
 
 st.caption("Absolute Maximum Crypto Engine • Residual layers active")
